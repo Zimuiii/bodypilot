@@ -49,6 +49,8 @@ class GlobalSettings(BaseSettings):
     morning_fallback_hour: int = Field(default=10, ge=0, le=23)
     session_max_turns: int = Field(default=25, gt=0)
     upload_retention_hours: int = Field(default=24, ge=0)
+    trace_enabled: bool = True
+    trace_retention_days: int = Field(default=30, ge=0)
 
     https_proxy: str = ""
     no_proxy: str = (
@@ -128,6 +130,10 @@ class UserProfile(BaseModel):
     @property
     def uploads_dir(self) -> Path:
         return self.root_dir / "uploads"
+
+    @property
+    def traces_dir(self) -> Path:
+        return self.root_dir / "traces"
 
     @property
     def athlete_profile_path(self) -> Path:

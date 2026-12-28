@@ -11,4 +11,5 @@ users/*/profile.yaml
 users/*/zepp-data/
 users/*/uploads/
 users/*/reports/*.md
+users/*/traces/
 .superpowers/
