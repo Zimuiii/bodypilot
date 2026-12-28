@@ -489,3 +489,26 @@ async def test_dingtalk_chat_records_turn_on_success_error_and_write_failure(
     monkeypatch.setattr(Path, "open", _fail_open)
     await term_ok.handle_chat_message(staff_id="staff_001", text="只看回复不受日志影响")
     assert api.final_updates[-1] == "已登记体重 74.0kg。"
+
+
+def test_coach_runtime_wires_trace_recorder_from_env(tmp_path: Path):
+    from app.main import CoachRuntime
+
+    (tmp_path / ".env").write_text(
+        "TRACE_ENABLED=true\nTRACE_RETENTION_DAYS=14\n", encoding="utf-8"
+    )
+    user_dir = tmp_path / "users" / "me"
+    (user_dir / "memory").mkdir(parents=True)
+    (user_dir / "profile.yaml").write_text(
+        "user_id: me\nterminal:\n  kind: dingtalk\n  staff_id: staff_001\n",
+        encoding="utf-8",
+    )
+
+    runtime = CoachRuntime.from_root(tmp_path)
+    rec = runtime.watcher.trace_recorder
+    assert rec is not None
+    assert rec.enabled is True
+    assert rec.retention_days == 14
+    assert rec.root_dir == tmp_path
+    assert runtime.terminal.trace_recorder is rec
+    assert runtime.terminal.actions.trace_recorder is rec

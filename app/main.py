@@ -18,6 +18,7 @@ from app.providers.terminal.dingtalk import DingTalkAPIClient, DingTalkStreamTer
 from app.providers.watch.base import WatchProvider
 from app.providers.watch.zepp import ZeppWatchProvider
 from app.state import StateStore
+from app.traces import TraceRecorder
 from app.watcher import SyncWatcher
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,11 @@ class CoachRuntime:
             )
 
         backend = build_backend(settings)
+        trace_recorder = TraceRecorder(
+            root_dir=root_dir,
+            enabled=settings.trace_enabled,
+            retention_days=settings.trace_retention_days,
+        )
         actions = ActionExecutor(
             store=store,
             users=users,
@@ -103,6 +109,7 @@ class CoachRuntime:
             calendars=calendars,
             scales=scales,
             user_locks=user_locks,
+            trace_recorder=trace_recorder,
         )
         api_client = DingTalkAPIClient(
             client_id=settings.dingtalk_client_id,
@@ -120,6 +127,7 @@ class CoachRuntime:
             actions=actions,
             api_client=api_client,
             user_locks=user_locks,
+            trace_recorder=trace_recorder,
         )
         watcher = SyncWatcher(
             root_dir=root_dir,
@@ -131,6 +139,7 @@ class CoachRuntime:
             backend=backend,
             terminal=terminal,
             user_locks=user_locks,
+            trace_recorder=trace_recorder,
         )
         return cls(
             root_dir,

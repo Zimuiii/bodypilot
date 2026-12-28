@@ -13,7 +13,8 @@
   - **20 分钟练后静默防抖合并窗口**（`<45` 分钟间隔自动合并），避免“先撸铁 + 后跑步机”拆单打断；
   - **手表 + 手机双日历**：跑步/骑行自动下发 T-Rex 3 运动训练日历（`<=14` 字标题 + 7 天空窗防锁占位）；全量课表与力量动作明细同步至标准 CalDAV（钉钉 `calendar.dingtalk.com` / QQ 邮箱 / iCloud），自动进入小米/iPhone 系统日历并镜像至手表日程与练前 30 分钟提醒；
   - **严格审批门禁**：后台自动复盘运行于隔离会话 + `agy --settings` 运行期禁用 `command(*)` 与全部发布/写入工具，仅推送带按钮的钉钉互动卡片等待一键审批；
-  - **冷启动建档 & 体成分识图**：首次对话引导完成身高/体重/器械/目标/伤病建档，支持直接发送体脂秤或 InBody 截图自动识图写入 `body_metrics.csv`。
+  - **冷启动建档 & 体成分识图**：首次对话引导完成身高/体重/器械/目标/伤病建档，支持直接发送体脂秤或 InBody 截图自动识图写入 `body_metrics.csv`；
+  - **轻量轨迹采集**：按用户与自然日落盘去噪 JSONL 轨迹至 `users/<user_id>/traces/YYYY-MM-DD.jsonl`（含 Prompt 版本指纹 `skill_sha`、工具调用摘要、Token 用量与提案审批结果，`.env` 可配 `TRACE_ENABLED` / `TRACE_RETENTION_DAYS`），便于 SSH 直连复盘与优化提示词。
 
 ## 快速开始
 
@@ -71,6 +72,7 @@ bodypilot/
 │   ├── config.py                       # 全局配置 + users/<id>/profile.yaml 三端加载
 │   ├── state.py                        # SQLite WAL 原子提案状态机、会话轮转、告警限流
 │   ├── backends.py                     # 可插拔 AI CLI 适配层（agy/gemini/claude/opencode/custom）
+│   ├── traces.py                       # 零依赖按天 JSONL 轨迹采集与过期清理（含 skill_sha 与审批反馈）
 │   ├── actions.py                      # 确定性提案校验、手表发布、CalDAV 同步与实时课表卡片
 │   ├── watcher.py                      # 冷启动水位线 + 20m 练后合并防抖 + 晨间完备性门控
 │   └── providers/
