@@ -1,0 +1,43 @@
+[project]
+name = "bodypilot"
+version = "0.1.0"
+description = "BodyPilot: Self-hosted AI health assistant and training coach for wearables (Amazfit T-Rex 3 / ZeppBridge), DingTalk Stream, CalDAV, and pluggable local AI CLIs"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "APScheduler>=3.10,<4.0",
+    "PyYAML>=6.0",
+    "caldav>=1.4",
+    "dingtalk-stream>=0.24",
+    "httpx>=0.28",
+    "icalendar>=6.1",
+    "mcp>=1.6",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "ruff>=0.9",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]

@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp(zeppbridge/*)",
+      "mcp(caldav-mcp/*)",
+      "read_file(*)",
+      "write_file(users/)",
+      "edit_file(users/)"
+    ],
+    "deny": [
+      "command(*)"
+    ]
+  }
+}

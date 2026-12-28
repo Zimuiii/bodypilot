@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+state/*.db
+state/*.db-wal
+state/*.db-shm
+users/*/profile.yaml
+users/*/zepp-data/
+users/*/uploads/
+users/*/reports/*.md
+.superpowers/

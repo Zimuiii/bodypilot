@@ -1,0 +1,19 @@
+user_id: me
+display_name: "主训练者"
+timezone: "Asia/Shanghai"
+
+terminal:
+  kind: dingtalk
+  staff_id: "replace_with_your_dingtalk_staff_id"
+  caldav_url: "https://calendar.dingtalk.com"
+  caldav_username: "replace_with_caldav_username"
+  caldav_password: "replace_with_caldav_app_password"
+  calendar_name: "训练计划"
+
+watch:
+  kind: zepp
+  model: "Amazfit T-Rex 3"
+  data_dir: "zepp-data"
+
+scale:
+  kind: zepp_and_manual

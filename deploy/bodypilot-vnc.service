@@ -1,0 +1,19 @@
+[Unit]
+Description=BodyPilot On-demand WebVNC (TigerVNC + noVNC) for 30s ZeppBridge apptoken renewal
+After=network-online.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:2
+Environment=ZEPPBRIDGE_CREDENTIAL_STORE=file
+Environment=ZEPPBRIDGE_DATA_DIR=/srv/bodypilot/users/me/zepp-data
+ExecStartPre=-/usr/bin/vncserver -kill :2
+ExecStartPre=/usr/bin/vncserver :2 -localhost yes -geometry 1280x800 -depth 24
+# Bound strictly to 127.0.0.1:6080; access safely via SSH port-forward:
+#   ssh -L 6080:127.0.0.1:6080 <user>@<server-ip>  ->  http://127.0.0.1:6080/vnc.html
+ExecStart=/usr/bin/websockify --web=/usr/share/novnc 127.0.0.1:6080 localhost:5902
+ExecStop=/usr/bin/vncserver -kill :2
+Restart=no
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "zeppbridge": {
+      "command": "zeppbridge-mcp",
+      "args": [],
+      "env": {
+        "ZEPPBRIDGE_CREDENTIAL_STORE": "file",
+        "ZEPPBRIDGE_DATA_DIR": "/srv/bodypilot/users/me/zepp-data"
+      }
+    },
+    "caldav-mcp": {
+      "command": "npx",
+      "args": ["-y", "caldav-mcp"],
+      "env": {
+        "CALDAV_BASE_URL": "https://calendar.dingtalk.com",
+        "CALDAV_USERNAME": "replace_with_caldav_username",
+        "CALDAV_PASSWORD": "replace_with_caldav_app_password"
+      }
+    }
+  }
+}
