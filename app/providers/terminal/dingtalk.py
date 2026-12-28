@@ -12,7 +12,7 @@ from typing import Any, Protocol
 import dingtalk_stream
 import httpx
 
-from app.actions import ActionExecutor, read_athlete_frontmatter
+from app.actions import ActionExecutor, cleanup_expired_uploads, read_athlete_frontmatter
 from app.backends import CLIBackend, should_rotate_session
 from app.config import GlobalSettings, UserProfile
 from app.state import StateStore
@@ -574,6 +574,8 @@ class DingTalkStreamTerminal:
                 saved = await self.api.download_robot_media(code, dest)
                 attachments.append(saved)
             except Exception as exc:
+                for prev in attachments:
+                    prev.unlink(missing_ok=True)
                 await self.api.send_oto_markdown(
                     staff_id,
                     "图片下载失败",
@@ -699,6 +701,11 @@ class DingTalkStreamTerminal:
                         logger.warning(
                             "Failed updating superseded chat card %s: %s", old_track, exc
                         )
+            if attachments:
+                cleanup_expired_uploads(
+                    profile.uploads_dir,
+                    retention_hours=self.settings.upload_retention_hours,
+                )
 
     async def handle_card_callback(
         self, staff_id: str, action_value: str, out_track_id: str

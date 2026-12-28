@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 
 class GlobalSettings(BaseSettings):
@@ -38,12 +42,13 @@ class GlobalSettings(BaseSettings):
     zeppbridge_cli_bin: str = "zeppbridge-cli"
     zeppbridge_mcp_bin: str = "zeppbridge-mcp"
 
-    sync_interval_minutes: int = 10
-    workout_debounce_minutes: int = 20
-    workout_merge_gap_minutes: int = 45
-    morning_wait_minutes: int = 30
-    morning_fallback_hour: int = 10
-    session_max_turns: int = 25
+    sync_interval_minutes: int = Field(default=10, gt=0)
+    workout_debounce_minutes: int = Field(default=20, ge=0)
+    workout_merge_gap_minutes: int = Field(default=45, gt=0)
+    morning_wait_minutes: int = Field(default=30, ge=0)
+    morning_fallback_hour: int = Field(default=10, ge=0, le=23)
+    session_max_turns: int = Field(default=25, gt=0)
+    upload_retention_hours: int = Field(default=24, ge=0)
 
     https_proxy: str = ""
     no_proxy: str = (
@@ -59,6 +64,14 @@ class TerminalConfig(BaseModel):
     caldav_username: str = ""
     caldav_password: str = ""
     calendar_name: str = "训练计划"
+
+    @field_validator("staff_id", "calendar_name")
+    @classmethod
+    def _validate_non_empty_str(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("must not be empty")
+        return cleaned
 
 
 class WatchConfig(BaseModel):
@@ -83,6 +96,26 @@ class UserProfile(BaseModel):
     watch: WatchConfig = Field(default_factory=WatchConfig)
     scale: ScaleConfig = Field(default_factory=ScaleConfig)
     root_dir: Path = Field(default_factory=lambda: Path("."))
+
+    @field_validator("user_id")
+    @classmethod
+    def _validate_user_id(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned or not _USER_ID_RE.fullmatch(cleaned):
+            raise ValueError(
+                f"Invalid user_id {v!r}; expected identifier matching {_USER_ID_RE.pattern}"
+            )
+        return cleaned
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, v: str) -> str:
+        cleaned = v.strip()
+        try:
+            ZoneInfo(cleaned)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"Invalid IANA timezone: {v!r}") from exc
+        return cleaned
 
     @property
     def memory_dir(self) -> Path:
@@ -122,6 +155,7 @@ def load_settings(env_file: Path | None = None) -> GlobalSettings:
 def load_users(root: Path) -> dict[str, UserProfile]:
     users_dir = root / "users"
     result: dict[str, UserProfile] = {}
+    seen_staff_ids: dict[str, str] = {}
     if not users_dir.exists():
         return result
     for entry in sorted(users_dir.iterdir()):
@@ -131,8 +165,19 @@ def load_users(root: Path) -> dict[str, UserProfile]:
         if not profile_file.is_file():
             continue
         raw = yaml.safe_load(profile_file.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict):
+            raise ValueError(f"Profile {profile_file} must contain a YAML mapping")
         raw.setdefault("user_id", entry.name)
         raw["root_dir"] = entry
         profile = UserProfile.model_validate(raw)
+        if profile.user_id in result:
+            raise ValueError(f"Duplicate user_id {profile.user_id!r} in {profile_file}")
+        prev_uid = seen_staff_ids.get(profile.terminal.staff_id)
+        if prev_uid is not None:
+            raise ValueError(
+                f"Duplicate terminal.staff_id {profile.terminal.staff_id!r} "
+                f"shared by users {prev_uid!r} and {profile.user_id!r}"
+            )
+        seen_staff_ids[profile.terminal.staff_id] = profile.user_id
         result[profile.user_id] = profile
     return result

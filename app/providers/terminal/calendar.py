@@ -12,7 +12,18 @@ from zoneinfo import ZoneInfo
 import caldav
 from icalendar import Alarm, Calendar, Event
 
-MARKER_RE = re.compile(r"\[(?:BP|ZC)-PLAN:[^\]]+\]")
+_MARKER_TOKEN_RE = re.compile(r"^(?:BP|ZC)-PLAN:[A-Za-z0-9][A-Za-z0-9._:-]*$")
+MARKER_RE = re.compile(r"\[(?:BP|ZC)-PLAN:[A-Za-z0-9][A-Za-z0-9._:-]*\]")
+
+
+def normalize_plan_marker(marker: str) -> str:
+    cleaned = marker.strip()
+    if not cleaned:
+        raise ValueError("Plan marker must not be empty")
+    inner = cleaned[1:-1] if (cleaned.startswith("[") and cleaned.endswith("]")) else cleaned
+    if not _MARKER_TOKEN_RE.fullmatch(inner):
+        raise ValueError(f"Invalid plan marker {marker!r}; expected '[BP-PLAN:YYYY-MM-DD-N]'")
+    return f"[{inner}]"
 
 
 def clamp_summary(summary: str, max_chars: int = 28) -> str:
@@ -31,12 +42,31 @@ class CalendarEventSpec:
     end: datetime
     alarm_minutes_before: int = 30
 
+    def __post_init__(self) -> None:
+        if self.marker.strip():
+            self.marker = normalize_plan_marker(self.marker)
+        else:
+            self.marker = ""
+
 
 @dataclass
 class CalendarChange:
     op: Literal["upsert", "delete"]
     marker: str
     event: CalendarEventSpec | None = None
+
+    def __post_init__(self) -> None:
+        self.marker = normalize_plan_marker(self.marker)
+        if self.op == "upsert":
+            if self.event is None:
+                raise ValueError("CalendarChange(op='upsert') requires an event")
+            if not self.event.marker:
+                self.event.marker = self.marker
+            elif self.event.marker != self.marker:
+                raise ValueError(
+                    f"CalendarChange marker {self.marker!r} does not match "
+                    f"event.marker {self.event.marker!r}"
+                )
 
 
 class CalDAVCalendarClient:
@@ -146,18 +176,21 @@ class CalDAVCalendarClient:
         return index
 
     def upsert_event(self, spec: CalendarEventSpec) -> str:
+        marker = normalize_plan_marker(spec.marker)
+        spec.marker = marker
         with self._open_calendar() as cal:
-            existing = self._index_by_marker(cal).get(spec.marker, [])
+            existing = self._index_by_marker(cal).get(marker, [])
             # Save replacement FIRST so a transient server error never wipes the old workout
             ical_str = self._build_ical(spec)
             cal.save_event(ical_str)
             for old_ev in existing:
                 old_ev.delete()
-            return spec.marker
+            return marker
 
     def delete_by_marker(self, marker: str) -> int:
+        canonical = normalize_plan_marker(marker)
         with self._open_calendar() as cal:
-            matches = self._index_by_marker(cal).get(marker, [])
+            matches = self._index_by_marker(cal).get(canonical, [])
             for ev in matches:
                 ev.delete()
             return len(matches)

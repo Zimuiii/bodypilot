@@ -431,15 +431,36 @@ class ZeppWatchProvider:
             args=[],
             env=self._build_env(),
         )
-        async with asyncio.timeout(self.cmd_timeout_sec):
-            async with stdio_client(params) as (read_stream, write_stream):
-                async with ClientSession(read_stream, write_stream) as session:
-                    await session.initialize()
-                    result = await session.call_tool("publish_training_plan", arguments={})
-                    text_parts = [
-                        getattr(c, "text", str(c)) for c in getattr(result, "content", [])
-                    ]
-                    if getattr(result, "isError", False):
-                        err_text = " ".join(text_parts) or "publish_training_plan returned error"
-                        raise RuntimeError(err_text)
-                    return {"ok": True, "output": "\n".join(text_parts)}
+        text_parts: list[str] = []
+        is_error = False
+        try:
+            async with asyncio.timeout(self.cmd_timeout_sec):
+                async with stdio_client(params) as (read_stream, write_stream):
+                    async with ClientSession(read_stream, write_stream) as session:
+                        await session.initialize()
+                        result = await session.call_tool("publish_training_plan", arguments={})
+                        text_parts = [
+                            getattr(c, "text", str(c)) for c in getattr(result, "content", [])
+                        ]
+                        is_error = bool(
+                            getattr(result, "is_error", False) or getattr(result, "isError", False)
+                        )
+        except BaseExceptionGroup as eg:
+            leaves: list[Exception] = []
+            stack: list[BaseException] = list(eg.exceptions)
+            while stack:
+                cur = stack.pop()
+                if isinstance(cur, BaseExceptionGroup):
+                    stack.extend(cur.exceptions)
+                elif isinstance(cur, Exception):
+                    leaves.append(cur)
+                else:
+                    raise
+            if len(leaves) == 1:
+                raise leaves[0] from None
+            raise RuntimeError("; ".join(str(e) for e in leaves) or str(eg)) from None
+
+        if is_error:
+            err_text = " ".join(text_parts) or "publish_training_plan returned error"
+            raise RuntimeError(err_text)
+        return {"ok": True, "output": "\n".join(text_parts)}

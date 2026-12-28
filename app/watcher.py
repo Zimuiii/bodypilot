@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from app.actions import cleanup_expired_uploads
 from app.backends import CLIBackend, extract_proposal_block, strip_proposal_block
 from app.config import GlobalSettings, UserProfile
 from app.providers.scale.base import ScaleProvider
@@ -190,6 +191,15 @@ class SyncWatcher:
             tz = ZoneInfo(profile.timezone)
             now_local = datetime.fromtimestamp(now_ts, tz=tz)
             today_str = now_local.strftime("%Y-%m-%d")
+
+            try:
+                cleanup_expired_uploads(
+                    profile.uploads_dir,
+                    retention_hours=self.settings.upload_retention_hours,
+                    now_ts=now_ts,
+                )
+            except Exception as exc:
+                logger.warning("[%s] Upload cleanup failed: %s", user_id, exc)
 
             sync_res = await watch.sync_incremental()
             if sync_res.status == SyncStatus.LOCKED:

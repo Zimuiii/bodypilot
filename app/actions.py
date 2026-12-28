@@ -7,6 +7,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ from app.providers.terminal.calendar import (
     CalDAVCalendarClient,
     CalendarChange,
     CalendarEventSpec,
+    normalize_plan_marker,
 )
 from app.providers.watch.base import WatchProvider
 from app.state import StateStore
@@ -47,22 +49,29 @@ def _parse_calendar_changes(raw_changes: Any, tz_name: str) -> list[CalendarChan
         if not isinstance(item, dict):
             raise ValueError(f"calendar_changes[{idx}] must be an object")
         op = str(item.get("op") or "").strip().lower()
-        marker = str(item.get("marker") or "").strip()
-        if not marker:
+        raw_marker = str(item.get("marker") or "").strip()
+        if not raw_marker:
             raise ValueError(f"calendar_changes[{idx}] missing required marker")
+        marker = normalize_plan_marker(raw_marker)
         if op == "delete":
             changes.append(CalendarChange(op="delete", marker=marker))
         elif op == "upsert":
             if not item.get("start") or not item.get("end"):
                 raise ValueError(f"calendar_changes[{idx}] upsert requires start and end")
+            start_dt = _parse_iso_dt(str(item["start"]), tz_name)
+            end_dt = _parse_iso_dt(str(item["end"]), tz_name)
+            if end_dt <= start_dt:
+                raise ValueError(f"calendar_changes[{idx}] end must be after start")
             raw_alarm = item.get("alarm_minutes_before")
             alarm_min = 30 if raw_alarm is None else int(raw_alarm)
+            if alarm_min < 0:
+                raise ValueError(f"calendar_changes[{idx}] alarm_minutes_before must be >= 0")
             spec = CalendarEventSpec(
                 marker=marker,
                 summary=str(item.get("summary") or "🏋️ 训练计划"),
                 description=str(item.get("description") or ""),
-                start=_parse_iso_dt(str(item["start"]), tz_name),
-                end=_parse_iso_dt(str(item["end"]), tz_name),
+                start=start_dt,
+                end=end_dt,
                 alarm_minutes_before=alarm_min,
             )
             changes.append(CalendarChange(op="upsert", marker=marker, event=spec))
@@ -71,6 +80,31 @@ def _parse_calendar_changes(raw_changes: Any, tz_name: str) -> list[CalendarChan
                 f"calendar_changes[{idx}] unsupported op '{op}' (expected 'upsert' or 'delete')"
             )
     return changes
+
+
+def cleanup_expired_uploads(
+    uploads_dir: Path,
+    retention_hours: int = 24,
+    now_ts: float | None = None,
+) -> int:
+    if retention_hours <= 0 or not uploads_dir.is_dir():
+        return 0
+    cutoff = (now_ts if now_ts is not None else time.time()) - retention_hours * 3600
+    removed = 0
+    for entry in uploads_dir.iterdir():
+        if not entry.name.startswith("upload_"):
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink()
+                removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            logger.warning("Failed removing expired upload %s: %s", entry, exc)
+    return removed
 
 
 def read_athlete_frontmatter(profile: UserProfile) -> dict[str, Any]:

@@ -23,6 +23,29 @@ from app.watcher import SyncWatcher
 logger = logging.getLogger(__name__)
 
 
+def build_watch_provider(
+    profile: UserProfile, settings: GlobalSettings
+) -> tuple[WatchProvider, Path | None]:
+    if profile.watch.kind == "zepp":
+        watch_provider = ZeppWatchProvider(
+            data_dir=profile.watch_data_dir,
+            cli_bin=settings.zeppbridge_cli_bin,
+            mcp_bin=settings.zeppbridge_mcp_bin,
+            tz_name=profile.timezone,
+        )
+        return watch_provider, watch_provider.db_path
+    raise NotImplementedError(f"Watch provider '{profile.watch.kind}' is Phase 2")
+
+
+def build_scale_provider(profile: UserProfile, zepp_db: Path | None) -> ScaleProvider:
+    if profile.scale.kind == "zepp_and_manual":
+        return ZeppAndManualScaleProvider(
+            csv_path=profile.body_metrics_path,
+            zepp_db_path=zepp_db,
+        )
+    raise NotImplementedError(f"Scale provider '{profile.scale.kind}' is Phase 2")
+
+
 class CoachRuntime:
     def __init__(
         self,
@@ -61,22 +84,9 @@ class CoachRuntime:
 
         for uid, profile in users.items():
             user_locks[uid] = asyncio.Lock()
-            if profile.watch.kind == "zepp":
-                watch_provider = ZeppWatchProvider(
-                    data_dir=profile.watch_data_dir,
-                    cli_bin=settings.zeppbridge_cli_bin,
-                    mcp_bin=settings.zeppbridge_mcp_bin,
-                    tz_name=profile.timezone,
-                )
-                watches[uid] = watch_provider
-                zepp_db = watch_provider.db_path
-            else:
-                raise NotImplementedError(f"Watch provider '{profile.watch.kind}' is Phase 2")
-
-            scales[uid] = ZeppAndManualScaleProvider(
-                csv_path=profile.body_metrics_path,
-                zepp_db_path=zepp_db,
-            )
+            watch_provider, zepp_db = build_watch_provider(profile, settings)
+            watches[uid] = watch_provider
+            scales[uid] = build_scale_provider(profile, zepp_db)
             calendars[uid] = CalDAVCalendarClient(
                 url=profile.terminal.caldav_url,
                 username=profile.terminal.caldav_username,
@@ -153,7 +163,7 @@ class CoachRuntime:
                     logger.error("Failed sending startup alert to %s: %s", uid, exc)
         return ok, detail
 
-    async def run_forever(self) -> None:
+    async def run_forever(self, stop_event: asyncio.Event | None = None) -> None:
         await self.startup_checks()
         scheduler = AsyncIOScheduler()
         scheduler.add_job(
@@ -167,7 +177,7 @@ class CoachRuntime:
         scheduler.start()
         client = self.terminal.build_stream_client()
 
-        stop_event = asyncio.Event()
+        stop_event = stop_event or asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             try:
@@ -200,6 +210,7 @@ class CoachRuntime:
                 await self.api_client.aclose()
             stop_task.cancel()
             stream_task.cancel()
+            await asyncio.gather(stop_task, return_exceptions=True)
 
 
 def main() -> None:
