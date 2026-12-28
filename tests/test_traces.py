@@ -251,9 +251,7 @@ def test_trace_recorder_swallows_write_oserror(tmp_path: Path, monkeypatch: pyte
         is None
     )
     assert (
-        rec.record_proposal_outcome(
-            profile, proposal_id="p1", status="dismissed", source="card"
-        )
+        rec.record_proposal_outcome(profile, proposal_id="p1", status="dismissed", source="card")
         is False
     )
 
@@ -261,3 +259,79 @@ def test_trace_recorder_swallows_write_oserror(tmp_path: Path, monkeypatch: pyte
 def test_has_proposal_fence():
     assert has_proposal_fence("text\n```proposal\n{}\n```") is True
     assert has_proposal_fence("normal morning report") is False
+
+
+def test_collector_captures_args_preview_for_agy_single_step_done_and_claude_tool_use():
+    from app.backends import SubprocessCLIBackend
+
+    agy_line = json.dumps(
+        {
+            "event": "step_update",
+            "step_update": {
+                "step_type": "tool",
+                "state": "DONE",
+                "tool_name": "call_mcp_tool",
+                "tool_info": {
+                    "server": "zeppbridge",
+                    "tool": "get_baselines",
+                    "parameters": {"server": "zeppbridge", "tool": "get_baselines", "days": 28},
+                },
+            },
+        }
+    )
+    claude_line = json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "usage": {"input_tokens": 800, "output_tokens": 50},
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "mcp__caldav-mcp__list_events",
+                        "input": {"days": 7, "calendar": "训练计划"},
+                    }
+                ],
+            },
+        }
+    )
+
+    c_agy = TurnTraceCollector()
+    for ev in SubprocessCLIBackend._parse_stream_line(agy_line):
+        c_agy.observe(ev)
+    assert len(c_agy.tool_steps) == 1
+    assert c_agy.tool_steps[0]["tool"] == "zeppbridge/get_baselines"
+    assert c_agy.tool_steps[0]["ok"] is True
+    assert c_agy.tool_steps[0]["args_preview"] is not None
+    assert '"days":28' in c_agy.tool_steps[0]["args_preview"]
+
+    c_claude = TurnTraceCollector()
+    for ev in SubprocessCLIBackend._parse_stream_line(claude_line):
+        c_claude.observe(ev)
+    assert len(c_claude.tool_steps) == 1
+    assert c_claude.tool_steps[0]["tool"] == "mcp__caldav-mcp__list_events"
+    assert c_claude.tool_steps[0]["args_preview"] is not None
+    assert '"days":7' in c_claude.tool_steps[0]["args_preview"]
+    assert c_claude.usage == {"input_tokens": 800, "output_tokens": 50}
+
+
+def test_cleanup_expired_traces_handles_symlinked_dir_and_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    tz = ZoneInfo("Asia/Shanghai")
+    now_ts = datetime(2026, 12, 28, 12, 0, tzinfo=tz).timestamp()
+    real_dir = tmp_path / "real_traces"
+    real_dir.mkdir()
+    victim = real_dir / "2026-10-01.jsonl"
+    victim.write_text("{}\n", encoding="utf-8")
+    link_dir = tmp_path / "symlink_traces"
+    os.symlink(real_dir, link_dir)
+
+    rec = TraceRecorder(tmp_path, enabled=True, retention_days=30, clock=lambda: now_ts)
+    assert rec.cleanup_expired_traces(link_dir, now_ts=now_ts, tz_name="Asia/Shanghai") == 0
+    assert victim.exists()
+
+    def _deny_is_dir(self: Path) -> bool:
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(Path, "is_dir", _deny_is_dir)
+    assert rec.cleanup_expired_traces(real_dir, now_ts=now_ts, tz_name="Asia/Shanghai") == 0

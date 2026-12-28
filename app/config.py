@@ -6,7 +6,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -19,7 +19,58 @@ class GlobalSettings(BaseSettings):
         extra="ignore",
     )
 
-    cli_backend: Literal["agy", "gemini", "claude", "opencode", "custom"] = "agy"
+    cli_backend: Literal["dsh", "agy", "gemini", "claude", "opencode", "custom"] = "dsh"
+
+    dsh_bin: str = Field(
+        default="dsh",
+        validation_alias=AliasChoices("BODYPILOT_DSH_BIN", "dsh_bin"),
+    )
+    dsh_fast_model: str = Field(
+        default="deepseek-flash",
+        validation_alias=AliasChoices("BODYPILOT_DSH_FAST_MODEL", "dsh_fast_model"),
+    )
+    dsh_smart_model: str = Field(
+        default="deepseek-flash",
+        validation_alias=AliasChoices("BODYPILOT_DSH_SMART_MODEL", "dsh_smart_model"),
+    )
+    dsh_vision_model: str = Field(
+        default="deepseek-flash",
+        validation_alias=AliasChoices("BODYPILOT_DSH_VISION_MODEL", "dsh_vision_model"),
+    )
+    dsh_vision_capable_models: str = Field(
+        default="deepseek-flash",
+        validation_alias=AliasChoices(
+            "BODYPILOT_DSH_VISION_CAPABLE_MODELS", "dsh_vision_capable_models"
+        ),
+    )
+    dsh_use_account: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("BODYPILOT_DSH_USE_ACCOUNT", "dsh_use_account"),
+    )
+    dsh_enable_web: bool = Field(
+        default=True,
+        validation_alias=AliasChoices("BODYPILOT_DSH_ENABLE_WEB", "dsh_enable_web"),
+    )
+    dsh_home: str = Field(
+        default="",
+        validation_alias=AliasChoices("BODYPILOT_DSH_HOME", "dsh_home"),
+    )
+    dsh_runtime_patch: str = Field(
+        default="deploy/dsh_runtime.patch.yml",
+        validation_alias=AliasChoices("BODYPILOT_DSH_RUNTIME_PATCH", "dsh_runtime_patch"),
+    )
+    dsh_mcp_patch: str = Field(
+        default="deploy/dsh_mcp.patch.yml",
+        validation_alias=AliasChoices("BODYPILOT_DSH_MCP_PATCH", "dsh_mcp_patch"),
+    )
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "BODYPILOT_DSH_BASE_URL", "DEEPSEEK_BASE_URL", "deepseek_base_url"
+        ),
+    )
+
     agy_bin: str = "agy"
     agy_fast_model: str = "gemini-4-hydrogen-medium"
     agy_smart_model: str = "gemini-4-carbon-high"
@@ -52,10 +103,16 @@ class GlobalSettings(BaseSettings):
     trace_enabled: bool = True
     trace_retention_days: int = Field(default=30, ge=0)
 
-    https_proxy: str = ""
-    no_proxy: str = (
-        "localhost,127.0.0.1,100.64.0.0/10,.ts.net,.dingtalk.com,.alicdn.com,"
-        ".zepp.com,.huami.com,.qq.com,.jianguoyun.com,.163.com"
+    https_proxy: str = Field(
+        default="",
+        validation_alias=AliasChoices("BODYPILOT_HTTPS_PROXY", "HTTPS_PROXY", "https_proxy"),
+    )
+    no_proxy: str = Field(
+        default=(
+            "localhost,127.0.0.1,100.64.0.0/10,.ts.net,.dingtalk.com,.alicdn.com,"
+            ".zepp.com,.huami.com,.qq.com,.jianguoyun.com,.163.com,.deepseek.com,.deepseeksvc.com"
+        ),
+        validation_alias=AliasChoices("BODYPILOT_NO_PROXY", "NO_PROXY", "no_proxy"),
     )
 
 

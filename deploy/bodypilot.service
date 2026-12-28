@@ -9,7 +9,8 @@ WorkingDirectory=/srv/bodypilot
 EnvironmentFile=/srv/bodypilot/.env
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=ZEPPBRIDGE_CREDENTIAL_STORE=file
-Environment=NO_PROXY=localhost,127.0.0.1,100.64.0.0/10,.ts.net,.dingtalk.com,.alicdn.com,.zepp.com,.huami.com,.qq.com,.jianguoyun.com,.163.com
+Environment=DSH_TELEMETRY_DISABLED=1
+Environment=NO_PROXY=localhost,127.0.0.1,100.64.0.0/10,.ts.net,.dingtalk.com,.alicdn.com,.zepp.com,.huami.com,.qq.com,.jianguoyun.com,.163.com,.deepseek.com,.deepseeksvc.com
 ExecStart=/srv/bodypilot/.venv/bin/python -m app.main
 Restart=always
 RestartSec=10

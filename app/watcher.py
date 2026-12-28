@@ -259,11 +259,14 @@ class SyncWatcher:
                 logger.warning("[%s] Upload cleanup failed: %s", user_id, exc)
 
             if self.trace_recorder is not None:
-                self.trace_recorder.cleanup_expired_traces(
-                    profile.traces_dir,
-                    now_ts=now_ts,
-                    tz_name=profile.timezone,
-                )
+                try:
+                    self.trace_recorder.cleanup_expired_traces(
+                        profile.traces_dir,
+                        now_ts=now_ts,
+                        tz_name=profile.timezone,
+                    )
+                except Exception as exc:
+                    logger.warning("[%s] Trace cleanup failed: %s", user_id, exc)
 
             sync_res = await watch.sync_incremental()
             if sync_res.status == SyncStatus.LOCKED:

@@ -1,0 +1,39 @@
+# Copy to deploy/dsh_mcp.patch.yml and restrict permissions (`chmod 600 deploy/dsh_mcp.patch.yml`).
+# Connects ZeppBridge (watch/scale) and CalDAV (phone calendar) via @deepseek-ai/dsh-mcp-client.
+#
+# Tip: On Ubuntu, install caldav-mcp globally (`sudo npm install -g caldav-mcp`) so `command: caldav-mcp`
+# starts immediately without npx cold-start overhead. If not installed globally, use:
+#   command: npx
+#   args: ["-y", "caldav-mcp"]
+
+- insert:
+    - id: mcp-zeppbridge
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: zeppbridge
+        command: zeppbridge-mcp
+        args: []
+        env:
+          ZEPPBRIDGE_CREDENTIAL_STORE: file
+          ZEPPBRIDGE_DATA_DIR: /srv/bodypilot/users/me/zepp-data
+        startupTimeoutMs: 15000
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
+        failOnStartupError: false
+
+    - id: mcp-caldav
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        transport: stdio
+        serverName: caldav-mcp
+        command: caldav-mcp
+        args: []
+        env:
+          CALDAV_BASE_URL: https://calendar.dingtalk.com
+          CALDAV_USERNAME: replace_with_caldav_username
+          CALDAV_PASSWORD: replace_with_caldav_app_password
+        startupTimeoutMs: 15000
+        toolCallTimeoutMs: 60000
+        closeTimeoutMs: 5000
+        failOnStartupError: false

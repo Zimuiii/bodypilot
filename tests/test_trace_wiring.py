@@ -512,3 +512,100 @@ def test_coach_runtime_wires_trace_recorder_from_env(tmp_path: Path):
     assert rec.root_dir == tmp_path
     assert runtime.terminal.trace_recorder is rec
     assert runtime.terminal.actions.trace_recorder is rec
+
+
+@pytest.mark.asyncio
+async def test_dingtalk_chat_records_turn_even_when_reply_delivery_fails(tmp_path: Path):
+    tz = ZoneInfo("Asia/Shanghai")
+    now_ts = int(datetime(2026, 12, 28, 22, 0, 0, tzinfo=tz).timestamp())
+    profile = _make_user(tmp_path)
+    store = StateStore(tmp_path / "state" / "bodypilot.db")
+    store.init_db()
+    actions = ActionExecutor(
+        store=store,
+        users={"me": profile},
+        watches={"me": _FakeWatch()},
+        calendars={"me": _FakeCalendar()},
+        scales={"me": _FakeScale()},
+    )
+    recorder = TraceRecorder(tmp_path, enabled=True, clock=lambda: float(now_ts))
+
+    class _FailingDeliveryAPI(_FakeDingTalkAPI):
+        async def stream_card_update(
+            self,
+            out_track_id: str,
+            content: str,
+            is_finalize: bool = False,
+            is_error: bool = False,
+        ) -> None:
+            raise RuntimeError("card api 502")
+
+        async def send_oto_markdown(self, staff_id: str, title: str, markdown: str) -> None:
+            raise RuntimeError("oto api 502")
+
+    term = DingTalkStreamTerminal(
+        root_dir=tmp_path,
+        settings=GlobalSettings(_env_file=None, cli_backend="agy"),
+        users={"me": profile},
+        store=store,
+        backend=_ScriptedBackend(
+            events=[
+                BackendEvent(kind="tool_call", tool_name="zeppbridge/get_baselines"),
+                BackendEvent(
+                    kind="tool_result", tool_name="zeppbridge/get_baselines", tool_ok=True
+                ),
+                BackendEvent(kind="done", text="已生成建议。"),
+            ]
+        ),
+        actions=actions,
+        api_client=_FailingDeliveryAPI(),
+        trace_recorder=recorder,
+    )
+
+    with pytest.raises(RuntimeError, match="oto api 502"):
+        await term.handle_chat_message(staff_id="staff_001", text="看看恢复情况")
+
+    records = _read_jsonl(profile.traces_dir / "2026-12-28.jsonl")
+    assert len(records) == 1
+    assert records[0]["trigger"] == "chat"
+    assert records[0]["response"] == "已生成建议。"
+    assert records[0]["tool_steps"][0]["tool"] == "zeppbridge/get_baselines"
+    assert "502" in (records[0]["error"] or "")
+
+
+@pytest.mark.asyncio
+async def test_watcher_cycle_survives_trace_cleanup_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    tz = ZoneInfo("Asia/Shanghai")
+    now_ts = int(datetime(2026, 12, 28, 12, 0, 0, tzinfo=tz).timestamp())
+    profile = _make_user(tmp_path)
+    store = StateStore(tmp_path / "state" / "bodypilot.db")
+    store.init_db()
+    store.save_watermark(
+        WatcherWatermark(
+            user_id="me",
+            last_reviewed_workout_end_ts=now_ts - 10,
+            last_morning_report_date="2026-12-28",
+        )
+    )
+    recorder = TraceRecorder(tmp_path, enabled=True, clock=lambda: float(now_ts))
+
+    def _boom(*args, **kwargs):
+        raise PermissionError("traces dir unreadable")
+
+    monkeypatch.setattr(recorder, "cleanup_expired_traces", _boom)
+    watcher = SyncWatcher(
+        root_dir=tmp_path,
+        settings=GlobalSettings(_env_file=None),
+        users={"me": profile},
+        store=store,
+        watches={"me": _FakeWatch()},
+        scales={"me": _FakeScale()},
+        backend=_ScriptedBackend(),
+        terminal=_FakeWatcherTerminal(),
+        user_locks={},
+        clock=lambda: float(now_ts),
+        trace_recorder=recorder,
+    )
+    assert await watcher.run_user_cycle("me") == "idle"

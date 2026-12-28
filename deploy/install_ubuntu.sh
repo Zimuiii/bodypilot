@@ -15,7 +15,7 @@ echo "==> [1/7] Checking GPU hardware (ASUS FX502VM Pascal GTX 1060 guardrail)"
 lspci | grep -iE "vga|3d" || true
 echo "NOTE: GTX 1060 is Pascal architecture. NEVER install Ubuntu's '-open' NVIDIA kernel driver."
 
-echo "==> [2/7] Installing system packages, Node.js 22+, uv, gnome-keyring, and on-demand WebVNC"
+echo "==> [2/7] Installing system packages, Node.js >=24.22.3, uv, gnome-keyring, and on-demand WebVNC"
 sudo apt-get update
 sudo apt-get install -y \
   curl git jq sqlite3 ca-certificates gnupg \
@@ -23,17 +23,46 @@ sudo apt-get install -y \
   linux-tools-common cpufrequtils \
   tigervnc-standalone-server novnc websockify openbox
 
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v//' | cut -d. -f1)" -lt 22 ]; then
-  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+node_meets_dsh_min() {
+  command -v node >/dev/null 2>&1 || return 1
+  local ver major minor patch
+  ver="$(node -v | sed 's/^v//')"
+  IFS=. read -r major minor patch <<< "${ver}"
+  major="${major:-0}"; minor="${minor:-0}"; patch="${patch%%-*}"; patch="${patch:-0}"
+  # @deepseek-ai/dsh@0.4.0-rc.1 requires Node ^24.22.3 || >=26.13.1
+  if [ "${major}" -eq 24 ]; then
+    [ "${minor}" -gt 22 ] || { [ "${minor}" -eq 22 ] && [ "${patch}" -ge 3 ]; }
+    return $?
+  fi
+  if [ "${major}" -gt 26 ]; then
+    return 0
+  fi
+  if [ "${major}" -eq 26 ]; then
+    [ "${minor}" -gt 13 ] || { [ "${minor}" -eq 13 ] && [ "${patch}" -ge 1 ]; }
+    return $?
+  fi
+  return 1
+}
+
+if ! node_meets_dsh_min; then
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
   sudo apt-get install -y nodejs
+  if ! node_meets_dsh_min; then
+    echo "ERROR: Installed Node.js ($(node -v)) does not satisfy @deepseek-ai/dsh requirement (^24.22.3 || >=26.13.1)." >&2
+    exit 1
+  fi
 fi
 
 if ! sudo -u "${TARGET_USER}" bash -lc 'command -v uv >/dev/null 2>&1'; then
   sudo -u "${TARGET_USER}" bash -lc 'curl -LsSf https://astral.sh/uv/install.sh | sh'
 fi
 
-echo "==> [3/7] Installing Antigravity CLI (agy)"
-if ! sudo -u "${TARGET_USER}" bash -lc 'command -v agy >/dev/null 2>&1'; then
+DSH_NPM_VERSION="${DSH_NPM_VERSION:-0.4.0-rc.1}"
+INSTALL_AGY="${INSTALL_AGY:-0}"
+
+echo "==> [3/7] Installing DeepSeek Harness CLI (@deepseek-ai/dsh@${DSH_NPM_VERSION}) & global caldav-mcp"
+sudo npm install -g "@deepseek-ai/dsh@${DSH_NPM_VERSION}" caldav-mcp
+if [ "${INSTALL_AGY}" = "1" ] && ! sudo -u "${TARGET_USER}" bash -lc 'command -v agy >/dev/null 2>&1'; then
   sudo -u "${TARGET_USER}" bash -lc 'curl -fsSL https://antigravity.google/cli/install.sh | bash'
 fi
 
@@ -105,9 +134,9 @@ if [ ! -f "${APP_ROOT}/pyproject.toml" ]; then
   sudo mkdir -p "${APP_ROOT}"
   sudo cp -a "${REPO_ROOT}/." "${APP_ROOT}/"
 fi
-sudo mkdir -p "${APP_ROOT}/users/me/zepp-data" "${APP_ROOT}/users/me/memory" "${APP_ROOT}/users/me/reports" "${APP_ROOT}/users/me/uploads" "${APP_ROOT}/state"
+sudo mkdir -p "${APP_ROOT}/users/me/zepp-data" "${APP_ROOT}/users/me/memory" "${APP_ROOT}/users/me/reports" "${APP_ROOT}/users/me/uploads" "${APP_ROOT}/state/dsh-home"
 sudo chown -R "${TARGET_USER}:${TARGET_USER}" "${APP_ROOT}"
-chmod 700 "${APP_ROOT}/users/me/zepp-data"
+chmod 700 "${APP_ROOT}/users/me/zepp-data" "${APP_ROOT}/state/dsh-home"
 
 sudo -u "${TARGET_USER}" bash -lc "cd '${APP_ROOT}' && uv sync"
 
@@ -142,9 +171,16 @@ cat <<EOF
 3. Initialize headless heart-rate zones once:
    ZEPPBRIDGE_CREDENTIAL_STORE=file ZEPPBRIDGE_DATA_DIR=${APP_ROOT}/users/me/zepp-data \\
      zeppbridge-cli zones --set hr_reserve --max-basis observed_max --resting-basis device_resting
-4. Sign in to Antigravity CLI with your Google account membership (agy supports file-backed 0600 OAuth token for headless restarts):
+4. Configure default DeepSeek Harness (dsh) MCP overlay & credentials:
+   dsh --version
+   cp ${APP_ROOT}/deploy/dsh_mcp.patch.example.yml ${APP_ROOT}/deploy/dsh_mcp.patch.yml
+   chmod 600 ${APP_ROOT}/deploy/dsh_mcp.patch.yml
+   - Fill in CalDAV username/password in ${APP_ROOT}/deploy/dsh_mcp.patch.yml.
+   - Default auth (API Key): set DEEPSEEK_API_KEY in ${APP_ROOT}/.env (do NOT put DSH_* or HTTPS_PROXY/NO_PROXY in .env; use BODYPILOT_* keys).
+   - Optional DeepSeek Account auth: set BODYPILOT_DSH_USE_ACCOUNT=true in .env and sign in to dsh once (~/.dsh/.credentials.yaml, chmod 600).
+5. (Optional) Enable Antigravity CLI (agy) fallback anytime via CLI_BACKEND=agy:
+   curl -fsSL https://antigravity.google/cli/install.sh | bash
    agy login --no-browser && agy login --status
-5. Copy MCP & agy settings templates and restrict permissions to 0600:
    mkdir -p ~/.gemini/config ~/.gemini/antigravity-cli
    cp ${APP_ROOT}/deploy/mcp_config.example.json ~/.gemini/config/mcp_config.json
    cp ${APP_ROOT}/deploy/agy_settings.example.json ~/.gemini/antigravity-cli/settings.json

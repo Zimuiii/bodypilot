@@ -13,7 +13,14 @@ import dingtalk_stream
 import httpx
 
 from app.actions import ActionExecutor, cleanup_expired_uploads, read_athlete_frontmatter
-from app.backends import CLIBackend, resolve_backend_model, should_rotate_session
+from app.backends import (
+    CLIBackend,
+    is_dsh_session_recovery_error,
+    resolve_backend_model,
+    session_incompatible_with_model,
+    should_isolate_vision_turn,
+    should_rotate_session,
+)
 from app.config import GlobalSettings, UserProfile
 from app.state import StateStore
 from app.traces import TraceRecorder, TurnTraceCollector
@@ -591,16 +598,30 @@ class DingTalkStreamTerminal:
         lock = self.user_locks.setdefault(profile.user_id, asyncio.Lock())
         async with lock:
             now_ts = int(time.time())
-            sess = self.store.get_session(profile.user_id)
-            rotate = should_rotate_session(
-                sess,
-                now_ts=now_ts,
-                max_turns=self.settings.session_max_turns,
-                tz_name=profile.timezone,
+            backend_name = self.settings.cli_backend
+            isolate_vision = should_isolate_vision_turn(
+                self.settings, tier="smart", attachments=attachments or None
             )
-            session_id = None if rotate else (sess.session_id if sess else None)
-            turn_count = 0 if rotate else (sess.turn_count if sess else 0)
-            rotated_at = now_ts if rotate else (sess.rotated_at if sess else now_ts)
+            effective_model = resolve_backend_model(
+                self.settings, "smart", attachments=attachments or None
+            )
+            if isolate_vision:
+                session_id = None
+                turn_count = 0
+                rotated_at = now_ts
+                sess_has_images = False
+            else:
+                sess = self.store.get_session(profile.user_id, backend=backend_name)
+                rotate = should_rotate_session(
+                    sess,
+                    now_ts=now_ts,
+                    max_turns=self.settings.session_max_turns,
+                    tz_name=profile.timezone,
+                ) or session_incompatible_with_model(self.settings, sess, tier="smart")
+                session_id = None if rotate else (sess.session_id if sess else None)
+                turn_count = 0 if rotate else (sess.turn_count if sess else 0)
+                rotated_at = now_ts if rotate else (sess.rotated_at if sess else now_ts)
+                sess_has_images = False if rotate else (sess.has_images if sess else False)
 
             wm = self.store.get_watermark(profile.user_id)
             prompt = self._build_interactive_prompt(profile, cleaned, wm.last_report_path)
@@ -613,6 +634,7 @@ class DingTalkStreamTerminal:
             )
 
             chunks: list[str] = []
+            active_session_id = session_id
             new_session_id = session_id
             published_in_chat = False
             turn_errored = False
@@ -622,98 +644,158 @@ class DingTalkStreamTerminal:
             collector = TurnTraceCollector()
 
             try:
-                async for ev in self.backend.stream_turn(
-                    prompt=prompt,
-                    cwd=self.root_dir,
-                    session_id=session_id,
-                    tier="smart",
-                    mode="interactive",
-                    attachments=attachments or None,
-                ):
-                    collector.observe(ev)
-                    if ev.kind == "session_id" and ev.session_id:
-                        new_session_id = ev.session_id
-                    elif ev.kind == "tool_result" and ev.tool_ok and ev.tool_name:
-                        if "publish_training_plan" in ev.tool_name:
-                            published_in_chat = True
-                    elif ev.kind == "text_delta" and ev.text:
-                        chunks.append(ev.text)
-                        now_m = time.monotonic()
-                        if out_track_id and (now_m - last_stream_push) >= 0.4:
-                            await self._safe_push_reply(
-                                staff_id,
-                                out_track_id,
-                                "🏋️ BodyPilot 训练导师",
-                                "".join(chunks),
-                                is_finalize=False,
-                            )
-                            last_stream_push = now_m
-                    elif ev.kind == "done":
-                        final_text = ev.text or "".join(chunks) or "已完成处理。"
+                try:
+                    for attempt in range(2):
+                        retry_fresh_session = False
+                        saw_output = False
+                        async for ev in self.backend.stream_turn(
+                            prompt=prompt,
+                            cwd=self.root_dir,
+                            session_id=active_session_id,
+                            tier="smart",
+                            mode="interactive",
+                            attachments=attachments or None,
+                        ):
+                            collector.observe(ev)
+                            if ev.kind == "session_id" and ev.session_id:
+                                new_session_id = ev.session_id
+                            elif ev.kind == "tool_call" and ev.tool_name:
+                                saw_output = True
+                                now_m = time.monotonic()
+                                if (
+                                    out_track_id
+                                    and not chunks
+                                    and (now_m - last_stream_push) >= 0.4
+                                ):
+                                    await self._safe_push_reply(
+                                        staff_id,
+                                        out_track_id,
+                                        "🏋️ BodyPilot 训练导师",
+                                        f"正在查询数据（`{ev.tool_name}`）...",
+                                        is_finalize=False,
+                                    )
+                                    last_stream_push = now_m
+                            elif ev.kind == "tool_result":
+                                saw_output = True
+                                if ev.tool_ok and ev.tool_name:
+                                    if "publish_training_plan" in ev.tool_name:
+                                        published_in_chat = True
+                            elif ev.kind == "text_delta" and ev.text:
+                                saw_output = True
+                                chunks.append(ev.text)
+                                now_m = time.monotonic()
+                                if out_track_id and (now_m - last_stream_push) >= 0.4:
+                                    await self._safe_push_reply(
+                                        staff_id,
+                                        out_track_id,
+                                        "🏋️ BodyPilot 训练导师",
+                                        "".join(chunks),
+                                        is_finalize=False,
+                                    )
+                                    last_stream_push = now_m
+                            elif ev.kind == "done":
+                                final_text = ev.text or "".join(chunks) or "已完成处理。"
+                                await self._safe_push_reply(
+                                    staff_id,
+                                    out_track_id,
+                                    "🏋️ BodyPilot 训练导师",
+                                    final_text,
+                                    is_finalize=True,
+                                )
+                                finalized = True
+                            elif ev.kind == "error":
+                                err_text = ev.text or "backend error"
+                                if (
+                                    backend_name == "dsh"
+                                    and active_session_id is not None
+                                    and is_dsh_session_recovery_error(err_text)
+                                ):
+                                    self.store.delete_session(profile.user_id, backend=backend_name)
+                                    if attempt == 0 and not saw_output and not finalized:
+                                        logger.warning(
+                                            "[%s] Resetting stale/incompatible dsh session %s "
+                                            "and retrying fresh: %s",
+                                            profile.user_id,
+                                            active_session_id,
+                                            err_text,
+                                        )
+                                        active_session_id = None
+                                        new_session_id = None
+                                        turn_count = 0
+                                        rotated_at = now_ts
+                                        sess_has_images = False
+                                        collector = TurnTraceCollector()
+                                        retry_fresh_session = True
+                                        break
+                                turn_errored = True
+                                turn_error_text = err_text
+                                err_md = f"⚠️ 导师处理遇到异常：{ev.text}"
+                                await self._safe_push_reply(
+                                    staff_id,
+                                    out_track_id,
+                                    "⚠️ 异常提示",
+                                    err_md,
+                                    is_finalize=True,
+                                    is_error=True,
+                                )
+                                finalized = True
+                        if not retry_fresh_session:
+                            break
+                except Exception as exc:
+                    turn_errored = True
+                    turn_error_text = str(exc)
+                    logger.exception(
+                        "[%s] Unexpected error during interactive turn", profile.user_id
+                    )
+                    err_md = f"⚠️ 导师服务暂时异常：{exc}"
+                    await self._safe_push_reply(
+                        staff_id,
+                        out_track_id,
+                        "⚠️ 异常提示",
+                        err_md,
+                        is_finalize=True,
+                        is_error=True,
+                    )
+                    finalized = True
+
+                if not finalized:
+                    fallback_text = "".join(chunks) or "已完成处理。"
+                    try:
                         await self._safe_push_reply(
                             staff_id,
                             out_track_id,
                             "🏋️ BodyPilot 训练导师",
-                            final_text,
+                            fallback_text,
                             is_finalize=True,
                         )
-                        finalized = True
-                    elif ev.kind == "error":
-                        turn_errored = True
-                        turn_error_text = ev.text or "backend error"
-                        err_md = f"⚠️ 导师处理遇到异常：{ev.text}"
-                        await self._safe_push_reply(
-                            staff_id,
-                            out_track_id,
-                            "⚠️ 异常提示",
-                            err_md,
-                            is_finalize=True,
-                            is_error=True,
-                        )
-                        finalized = True
-            except Exception as exc:
-                turn_errored = True
-                turn_error_text = str(exc)
-                logger.exception("[%s] Unexpected error during interactive turn", profile.user_id)
-                err_md = f"⚠️ 导师服务暂时异常：{exc}"
-                await self._safe_push_reply(
-                    staff_id,
-                    out_track_id,
-                    "⚠️ 异常提示",
-                    err_md,
-                    is_finalize=True,
-                    is_error=True,
-                )
-                finalized = True
+                    except Exception as exc:
+                        if turn_error_text is None:
+                            turn_error_text = str(exc)
+                        raise
+            finally:
+                if self.trace_recorder is not None:
+                    self.trace_recorder.record_turn(
+                        profile,
+                        trigger="chat",
+                        mode="interactive",
+                        tier="smart",
+                        backend=backend_name,
+                        model=effective_model,
+                        prompt=prompt,
+                        collector=collector,
+                        session_id=new_session_id,
+                        attachments=attachments or None,
+                        error=turn_error_text,
+                    )
 
-            if not finalized:
-                fallback_text = "".join(chunks) or "已完成处理。"
-                await self._safe_push_reply(
-                    staff_id,
-                    out_track_id,
-                    "🏋️ BodyPilot 训练导师",
-                    fallback_text,
-                    is_finalize=True,
-                )
-
-            if self.trace_recorder is not None:
-                self.trace_recorder.record_turn(
-                    profile,
-                    trigger="chat",
-                    mode="interactive",
-                    tier="smart",
-                    backend=self.settings.cli_backend,
-                    model=resolve_backend_model(self.settings, "smart"),
-                    prompt=prompt,
-                    collector=collector,
-                    session_id=new_session_id,
-                    attachments=attachments or None,
-                    error=turn_error_text,
-                )
-
-            if new_session_id and not turn_errored:
+            if not isolate_vision and new_session_id and not turn_errored:
                 self.store.upsert_session(
-                    profile.user_id, new_session_id, turn_count + 1, rotated_at
+                    profile.user_id,
+                    new_session_id,
+                    turn_count + 1,
+                    rotated_at,
+                    backend=backend_name,
+                    has_images=sess_has_images or bool(attachments),
                 )
             if published_in_chat:
                 old_track = self.actions.mark_latest_approved_from_chat(profile.user_id)

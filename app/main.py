@@ -96,7 +96,7 @@ class CoachRuntime:
                 tz_name=profile.timezone,
             )
 
-        backend = build_backend(settings)
+        backend = build_backend(settings, root_dir=root_dir)
         trace_recorder = TraceRecorder(
             root_dir=root_dir,
             enabled=settings.trace_enabled,
@@ -156,17 +156,22 @@ class CoachRuntime:
         ok, detail = await self.backend.health_check()
         if not ok:
             logger.warning("AI CLI backend health check failed: %s", detail)
-            hint = (
-                "请 SSH 执行 `agy login --no-browser` 检查登录态。"
-                if self.settings.cli_backend == "agy"
-                else f"请检查 `{self.settings.cli_backend}` 服务与凭据配置。"
-            )
+            if self.settings.cli_backend == "dsh":
+                hint = (
+                    "请检查 `.env` 中的 `DEEPSEEK_API_KEY`"
+                    "（或 `BODYPILOT_DSH_USE_ACCOUNT` 账号态）、"
+                    "`deploy/dsh_mcp.patch.yml` 以及 `dsh --version`。"
+                )
+            elif self.settings.cli_backend == "agy":
+                hint = "请 SSH 执行 `agy login --no-browser` 检查登录态。"
+            else:
+                hint = f"请检查 `{self.settings.cli_backend}` 服务与凭据配置。"
             for uid in self.users:
                 try:
                     await self.terminal.send_alert(
                         uid,
-                        "⚠️ AI CLI 登录状态异常",
-                        f"启动自检发现 `{self.settings.cli_backend}` 登录异常：{detail}。{hint}",
+                        "⚠️ AI CLI 状态异常",
+                        f"启动自检发现 `{self.settings.cli_backend}` 异常：{detail}。{hint}",
                     )
                 except Exception as exc:
                     logger.error("Failed sending startup alert to %s: %s", uid, exc)

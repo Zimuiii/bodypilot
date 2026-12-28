@@ -20,6 +20,8 @@ class SessionState:
     session_id: str
     turn_count: int
     rotated_at: int
+    backend: str = "default"
+    has_images: bool = False
 
 
 @dataclass
@@ -77,10 +79,13 @@ class StateStore:
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
-                    user_id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    backend TEXT NOT NULL DEFAULT 'agy',
                     session_id TEXT NOT NULL,
                     turn_count INTEGER NOT NULL DEFAULT 0,
-                    rotated_at INTEGER NOT NULL
+                    rotated_at INTEGER NOT NULL,
+                    has_images INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, backend)
                 );
 
                 CREATE TABLE IF NOT EXISTS proposals (
@@ -114,6 +119,34 @@ class StateStore:
                 );
                 """
             )
+            cols = {
+                str(row["name"]) for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+            }
+            if "backend" not in cols:
+                conn.executescript(
+                    """
+                    CREATE TABLE sessions_v2 (
+                        user_id TEXT NOT NULL,
+                        backend TEXT NOT NULL DEFAULT 'agy',
+                        session_id TEXT NOT NULL,
+                        turn_count INTEGER NOT NULL DEFAULT 0,
+                        rotated_at INTEGER NOT NULL,
+                        has_images INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (user_id, backend)
+                    );
+                    INSERT INTO sessions_v2 (
+                        user_id, backend, session_id, turn_count, rotated_at, has_images
+                    )
+                    SELECT user_id, 'agy', session_id, turn_count, rotated_at, 0
+                    FROM sessions;
+                    DROP TABLE sessions;
+                    ALTER TABLE sessions_v2 RENAME TO sessions;
+                    """
+                )
+            elif "has_images" not in cols:
+                conn.execute(
+                    "ALTER TABLE sessions ADD COLUMN has_images INTEGER NOT NULL DEFAULT 0"
+                )
 
     def recover_stuck_publishing(self) -> int:
         now = int(time.time())
@@ -126,12 +159,12 @@ class StateStore:
             )
             return cur.rowcount
 
-    def get_session(self, user_id: str) -> SessionState | None:
+    def get_session(self, user_id: str, backend: str = "default") -> SessionState | None:
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT user_id, session_id, turn_count, rotated_at "
-                "FROM sessions WHERE user_id = ?",
-                (user_id,),
+                "SELECT user_id, backend, session_id, turn_count, rotated_at, has_images "
+                "FROM sessions WHERE user_id = ? AND backend = ?",
+                (user_id, backend),
             ).fetchone()
             if row is None:
                 return None
@@ -140,23 +173,42 @@ class StateStore:
                 session_id=row["session_id"],
                 turn_count=row["turn_count"],
                 rotated_at=row["rotated_at"],
+                backend=row["backend"],
+                has_images=bool(row["has_images"]),
             )
 
     def upsert_session(
-        self, user_id: str, session_id: str, turn_count: int, rotated_at: int
+        self,
+        user_id: str,
+        session_id: str,
+        turn_count: int,
+        rotated_at: int,
+        backend: str = "default",
+        has_images: bool = False,
     ) -> None:
         with self._tx() as conn:
             conn.execute(
                 """
-                INSERT INTO sessions (user_id, session_id, turn_count, rotated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
+                INSERT INTO sessions (
+                    user_id, backend, session_id, turn_count, rotated_at, has_images
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(user_id, backend) DO UPDATE SET
                     session_id = excluded.session_id,
                     turn_count = excluded.turn_count,
-                    rotated_at = excluded.rotated_at
+                    rotated_at = excluded.rotated_at,
+                    has_images = excluded.has_images
                 """,
-                (user_id, session_id, turn_count, rotated_at),
+                (user_id, backend, session_id, turn_count, rotated_at, int(bool(has_images))),
             )
+
+    def delete_session(self, user_id: str, backend: str = "default") -> bool:
+        with self._tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND backend = ?",
+                (user_id, backend),
+            )
+            return cur.rowcount > 0
 
     @staticmethod
     def _row_to_proposal(

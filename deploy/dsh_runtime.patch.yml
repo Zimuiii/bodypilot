@@ -1,0 +1,105 @@
+# BodyPilot runtime overlay for DeepSeek Harness (`dsh --profile headless`)
+# Compatible with @deepseek-ai/dsh@0.4.0-rc.1 (target) and 0.2.2-rc.5 (local).
+# All runtime knobs read BODYPILOT_DSH_* env vars (never DSH_* in project .env).
+
+# 1. Privacy & one-shot headless hygiene
+- id: session-log-deepseek
+  disabled: true
+
+- id: session-title-llm
+  disabled: true
+
+- id: skill-filesystem
+  config:
+    watch: false
+
+# 2. BodyPilot coach persona
+- id: system-prompt
+  config:
+    personaPrefix: >-
+      你是 BodyPilot 私人健康助手与训练导师，服务于工作区 users/<user_id>/ 中的训练者。
+      严格遵循工作区 AGENTS.md 与 .agents/skills/bodypilot-coach/SKILL.md 的全部数据口径、排课约束与安全审批门禁。
+      禁止执行 shell 命令或读写受保护凭据文件；分析本地图片时优先使用 read_image 工具。
+
+# 3. Dynamic provider & model selection (set per turn by BodyPilot)
+- id: agent-default-model
+  config:
+    provider: !!js "process.env.BODYPILOT_DSH_PROVIDER || 'deepseek-official'"
+    model: !!js "process.env.BODYPILOT_DSH_MODEL || 'deepseek-flash'"
+
+# 4. Optional DeepSeek Account auth mode (default: disabled -> deepseek-official API Key)
+- id: credentials
+  disabled: !!js "process.env.BODYPILOT_DSH_USE_ACCOUNT !== '1'"
+  config:
+    watch: false
+
+- id: authorization
+  disabled: !!js "process.env.BODYPILOT_DSH_USE_ACCOUNT !== '1'"
+
+- id: deepseek-account
+  disabled: !!js "process.env.BODYPILOT_DSH_USE_ACCOUNT !== '1'"
+
+# 5. Disable shell, job, subagent, planning, and PTC execution tools
+# NOTE: Keep `bash-sandbox` enabled so `permission-presets` boots cleanly.
+- id: tool-bash
+  disabled: true
+
+- id: tool-pwsh
+  disabled: true
+
+- id: tool-jobs
+  disabled: true
+
+- id: ptc-runtime
+  disabled: true
+
+- id: workflow-ptc
+  disabled: true
+
+- id: tool-workflow
+  disabled: true
+
+- id: tool-working-directory
+  disabled: true
+
+- id: tool-subagent
+  disabled: true
+
+- id: tool-subagent-fork
+  disabled: true
+
+- id: tool-subagent-control
+  disabled: true
+
+- id: tool-agent-team
+  disabled: true
+
+- id: plan-mode
+  disabled: true
+
+- id: tool-goal
+  disabled: true
+
+- id: tool-todo
+  disabled: true
+
+# 6. Keep read / read_image / write / edit enabled; keep apply_patch disabled
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: true
+    edit: true
+    applyPatch: false
+
+# 7. Web search / fetch enabled by default (configurable via BODYPILOT_DSH_ENABLE_WEB)
+- id: tool-web
+  disabled: !!js "process.env.BODYPILOT_DSH_ENABLE_WEB === '0' || process.env.BODYPILOT_DSH_ENABLE_WEB === 'false'"
+  config:
+    fetch: true
+    searchTimeoutMs: 60000
+
+# 8. Synchronous tool guard: blocks shell, proposal_only writes, secret reads & path escape
+- insert:
+    - id: bodypilot-tool-guard
+      name: ./dsh_tool_guard.mjs

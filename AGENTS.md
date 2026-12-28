@@ -12,4 +12,5 @@
 3. **跨工具边界**：
    - 使用标准 MCP 工具 `zeppbridge` 读取手表/体成分数据并起草/发布手表训练计划；
    - 使用标准 MCP 工具 `caldav-mcp` 同步手机系统日历（含力量训练明细与练前 30 分钟提醒）；
+   - 分析本地体脂秤/InBody 截图时，若环境提供 `read_image` 工具则优先调用 `read_image` 直接读取图片；
    - 当 Prompt 包含 `[AUTO_WORKOUT_REVIEW]` 或 `[AUTO_MORNING_REPORT]` 时处于后台提案模式，**严禁调用 `publish_training_plan` 或直接写 CalDAV**，只能起草草稿并输出标准 `proposal` JSON 代码块等待用户审批。

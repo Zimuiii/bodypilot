@@ -82,11 +82,12 @@ def extract_usage(raw: dict[str, Any] | None) -> dict[str, int] | None:
 
     normalized: dict[str, int] = {}
     mappings = (
-        ("input_tokens", ("input_tokens", "prompt_tokens", "inputTokenCount")),
+        ("input_tokens", ("input_tokens", "inputTokens", "prompt_tokens", "inputTokenCount")),
         (
             "cache_read_tokens",
             (
                 "cache_read_tokens",
+                "cacheReadTokens",
                 "cache_read_input_tokens",
                 "prompt_cache_hit_tokens",
                 "cached_tokens",
@@ -95,10 +96,13 @@ def extract_usage(raw: dict[str, Any] | None) -> dict[str, int] | None:
         ),
         (
             "cache_creation_tokens",
-            ("cache_creation_tokens", "cache_creation_input_tokens"),
+            ("cache_creation_tokens", "cacheWriteTokens", "cache_creation_input_tokens"),
         ),
-        ("output_tokens", ("output_tokens", "completion_tokens", "candidatesTokenCount")),
-        ("total_tokens", ("total_tokens", "totalTokenCount")),
+        (
+            "output_tokens",
+            ("output_tokens", "outputTokens", "completion_tokens", "candidatesTokenCount"),
+        ),
+        ("total_tokens", ("total_tokens", "totalTokens", "totalTokenCount")),
     )
     for dest_key, src_keys in mappings:
         val = _pick_int(usage, *src_keys)
@@ -151,10 +155,39 @@ def _extract_tool_error(
             err = ti.get("error")
     if err is None:
         err = raw.get("error")
+    is_error_result = str(raw.get("status") or "").lower() == "error" or bool(raw.get("is_error"))
+    result_text = (
+        raw.get("result") if is_error_result and isinstance(raw.get("result"), str) else ""
+    )
     if not err:
-        return None
-    text = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False)
+        text = result_text.strip()
+        return _truncate(text, max_len) if text else None
+    if isinstance(err, str):
+        text = err.strip()
+    elif isinstance(err, dict):
+        code = str(err.get("code") or "").strip()
+        msg = str(err.get("message") or "").strip()
+        if code and msg:
+            text = f"{code}: {msg}"
+        elif code and result_text.strip():
+            text = f"{code}: {result_text.strip()}"
+        elif msg:
+            text = msg
+        else:
+            text = json.dumps(err, ensure_ascii=False)
+    else:
+        text = json.dumps(err, ensure_ascii=False)
     return _truncate(text.strip(), max_len) if text.strip() else None
+
+
+def _extract_call_id(raw: dict[str, Any] | None) -> str | None:
+    if not raw or not isinstance(raw, dict):
+        return None
+    for key in ("callId", "call_id", "toolCallId", "id"):
+        val = raw.get(key)
+        if isinstance(val, str) and val:
+            return val
+    return None
 
 
 class TurnTraceCollector:
@@ -162,6 +195,7 @@ class TurnTraceCollector:
         self._start = start_monotonic if start_monotonic is not None else time.monotonic()
         self.session_id: str | None = None
         self.tool_steps: list[dict[str, Any]] = []
+        self._pending_call_ids: dict[str, int] = {}
         self.usage: dict[str, int] | None = None
         self.error: str | None = None
         self._text_chunks: list[str] = []
@@ -176,6 +210,7 @@ class TurnTraceCollector:
         if event.kind == "session_id" and event.session_id:
             self.session_id = event.session_id
         elif event.kind == "tool_call":
+            step_idx = len(self.tool_steps)
             self.tool_steps.append(
                 {
                     "tool": event.tool_name or "",
@@ -184,19 +219,34 @@ class TurnTraceCollector:
                     "error": None,
                 }
             )
+            call_id = _extract_call_id(event.raw)
+            if call_id is not None:
+                self._pending_call_ids[call_id] = step_idx
         elif event.kind == "tool_result":
             tool_name = event.tool_name or ""
+            args_preview = _extract_tool_args_preview(event.raw)
             err_text = _extract_tool_error(event.raw)
+            call_id = _extract_call_id(event.raw)
+            if call_id is not None and call_id in self._pending_call_ids:
+                idx = self._pending_call_ids.pop(call_id)
+                step = self.tool_steps[idx]
+                step["ok"] = event.tool_ok
+                if step["args_preview"] is None and args_preview is not None:
+                    step["args_preview"] = args_preview
+                step["error"] = err_text
+                return
             for step in reversed(self.tool_steps):
                 if step["tool"] == tool_name and step["ok"] is None:
                     step["ok"] = event.tool_ok
+                    if step["args_preview"] is None and args_preview is not None:
+                        step["args_preview"] = args_preview
                     step["error"] = err_text
                     return
             self.tool_steps.append(
                 {
                     "tool": tool_name,
                     "ok": event.tool_ok,
-                    "args_preview": None,
+                    "args_preview": args_preview,
                     "error": err_text,
                 }
             )
@@ -314,12 +364,14 @@ class TraceRecorder:
         now_ts: float | None = None,
         tz_name: str = "Asia/Shanghai",
     ) -> int:
-        if self.retention_days <= 0 or not traces_dir.is_dir():
+        if self.retention_days <= 0:
             return 0
         ts = now_ts if now_ts is not None else self.clock()
         today_date = datetime.fromtimestamp(ts, tz=ZoneInfo(tz_name)).date()
         removed = 0
         try:
+            if traces_dir.is_symlink() or not traces_dir.is_dir():
+                return 0
             entries = list(traces_dir.iterdir())
         except OSError as exc:
             logger.warning("Failed listing traces dir %s: %s", traces_dir, exc)
