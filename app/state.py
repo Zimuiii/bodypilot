@@ -250,7 +250,9 @@ class StateStore:
             row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
             return self._row_to_proposal(row)
 
-    def approve_latest_pending_from_chat(self, user_id: str) -> str | None:
+    def approve_latest_pending_from_chat_record(
+        self, user_id: str
+    ) -> tuple[str, str | None] | None:
         now = int(time.time())
         with self._tx(immediate=True) as conn:
             row = conn.execute(
@@ -267,7 +269,11 @@ class StateStore:
             )
             if cur.rowcount != 1:
                 return None
-            return row["card_out_track_id"]
+            return str(row["id"]), row["card_out_track_id"]
+
+    def approve_latest_pending_from_chat(self, user_id: str) -> str | None:
+        res = self.approve_latest_pending_from_chat_record(user_id)
+        return res[1] if res is not None else None
 
     def finish_proposal(
         self,

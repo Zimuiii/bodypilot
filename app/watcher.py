@@ -10,12 +10,18 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from app.actions import cleanup_expired_uploads
-from app.backends import CLIBackend, extract_proposal_block, strip_proposal_block
+from app.backends import (
+    CLIBackend,
+    extract_proposal_block,
+    resolve_backend_model,
+    strip_proposal_block,
+)
 from app.config import GlobalSettings, UserProfile
 from app.providers.scale.base import ScaleProvider
 from app.providers.terminal.base import TerminalProvider
 from app.providers.watch.base import SleepSnapshot, SyncStatus, WatchProvider, WorkoutRecord
 from app.state import StateStore, WatcherWatermark
+from app.traces import TraceRecorder, TurnTraceCollector, has_proposal_fence
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +55,7 @@ class SyncWatcher:
         terminal: TerminalProvider,
         user_locks: dict[str, asyncio.Lock],
         clock: Callable[[], float] = time.time,
+        trace_recorder: TraceRecorder | None = None,
     ) -> None:
         self.root_dir = root_dir
         self.settings = settings
@@ -60,6 +67,7 @@ class SyncWatcher:
         self.terminal = terminal
         self.user_locks = user_locks
         self.clock = clock
+        self.trace_recorder = trace_recorder
 
     async def _run_proposal_turn(
         self,
@@ -72,19 +80,51 @@ class SyncWatcher:
     ) -> Path:
         chunks: list[str] = []
         final_text = ""
-        async for ev in self.backend.stream_turn(
-            prompt=prompt,
-            cwd=self.root_dir,
-            session_id=None,
-            tier=tier,
-            mode="proposal_only",
-        ):
-            if ev.kind == "text_delta" and ev.text:
-                chunks.append(ev.text)
-            elif ev.kind == "done":
-                final_text = ev.text or "".join(chunks)
-            elif ev.kind == "error":
-                raise RuntimeError(f"AI backend error during {report_kind}: {ev.text}")
+        collector = TurnTraceCollector()
+        model_name = resolve_backend_model(self.settings, tier)
+        recorded = False
+        try:
+            async for ev in self.backend.stream_turn(
+                prompt=prompt,
+                cwd=self.root_dir,
+                session_id=None,
+                tier=tier,
+                mode="proposal_only",
+            ):
+                collector.observe(ev)
+                if ev.kind == "text_delta" and ev.text:
+                    chunks.append(ev.text)
+                elif ev.kind == "done":
+                    final_text = ev.text or "".join(chunks)
+                elif ev.kind == "error":
+                    if self.trace_recorder is not None:
+                        self.trace_recorder.record_turn(
+                            profile,
+                            trigger=report_kind,
+                            mode="proposal_only",
+                            tier=tier,
+                            backend=self.settings.cli_backend,
+                            model=model_name,
+                            prompt=prompt,
+                            collector=collector,
+                            error=ev.text or "backend error",
+                        )
+                        recorded = True
+                    raise RuntimeError(f"AI backend error during {report_kind}: {ev.text}")
+        except Exception as exc:
+            if not recorded and self.trace_recorder is not None:
+                self.trace_recorder.record_turn(
+                    profile,
+                    trigger=report_kind,
+                    mode="proposal_only",
+                    tier=tier,
+                    backend=self.settings.cli_backend,
+                    model=model_name,
+                    prompt=prompt,
+                    collector=collector,
+                    error=str(exc),
+                )
+            raise
 
         report_body = final_text.strip() or "".join(chunks).strip() or "本次分析未生成正文。"
         profile.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -94,6 +134,9 @@ class SyncWatcher:
         report_path.write_text(report_body + "\n", encoding="utf-8")
 
         proposal = extract_proposal_block(report_body)
+        proposal_parsed: bool | None = (
+            (proposal is not None) if has_proposal_fence(report_body) else None
+        )
         proposal_id: str | None = None
         superseded_tracks: tuple[str, ...] = ()
         if proposal is not None:
@@ -104,6 +147,20 @@ class SyncWatcher:
             )
             proposal_id = record.id
             superseded_tracks = record.superseded_track_ids
+
+        if self.trace_recorder is not None:
+            self.trace_recorder.record_turn(
+                profile,
+                trigger=report_kind,
+                mode="proposal_only",
+                tier=tier,
+                backend=self.settings.cli_backend,
+                model=model_name,
+                prompt=prompt,
+                collector=collector,
+                proposal_id=proposal_id,
+                proposal_parsed=proposal_parsed,
+            )
 
         card_markdown = strip_proposal_block(report_body) or report_body
         out_track_id = await self.terminal.send_proactive_card(
@@ -200,6 +257,13 @@ class SyncWatcher:
                 )
             except Exception as exc:
                 logger.warning("[%s] Upload cleanup failed: %s", user_id, exc)
+
+            if self.trace_recorder is not None:
+                self.trace_recorder.cleanup_expired_traces(
+                    profile.traces_dir,
+                    now_ts=now_ts,
+                    tz_name=profile.timezone,
+                )
 
             sync_res = await watch.sync_incremental()
             if sync_res.status == SyncStatus.LOCKED:

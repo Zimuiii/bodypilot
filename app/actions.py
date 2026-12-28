@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -23,6 +23,7 @@ from app.providers.terminal.calendar import (
 )
 from app.providers.watch.base import WatchProvider
 from app.state import StateStore
+from app.traces import TraceRecorder
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,7 @@ class ActionExecutor:
         scales: dict[str, ScaleProvider],
         user_locks: dict[str, asyncio.Lock] | None = None,
         cache_ttl_sec: float = 60.0,
+        trace_recorder: TraceRecorder | None = None,
     ) -> None:
         self.store = store
         self.users = users
@@ -144,7 +146,29 @@ class ActionExecutor:
             user_locks if user_locks is not None else {uid: asyncio.Lock() for uid in users}
         )
         self.cache_ttl_sec = cache_ttl_sec
+        self.trace_recorder = trace_recorder
         self._schedule_cache: dict[str, tuple[float, str]] = {}
+
+    def _record_outcome(
+        self,
+        user_id: str,
+        proposal_id: str,
+        status: Literal["approved", "dismissed", "partial_failed"],
+        source: Literal["card", "chat"],
+        detail: str,
+    ) -> None:
+        if self.trace_recorder is None:
+            return
+        profile = self.users.get(user_id)
+        if profile is None:
+            return
+        self.trace_recorder.record_proposal_outcome(
+            profile,
+            proposal_id=proposal_id,
+            status=status,
+            source=source,
+            detail=detail,
+        )
 
     def invalidate_schedule_cache(self, user_id: str) -> None:
         self._schedule_cache.pop(user_id, None)
@@ -182,11 +206,9 @@ class ActionExecutor:
                 cal_changes = _parse_calendar_changes(raw_changes, self.users[user_id].timezone)
             except (json.JSONDecodeError, ValueError, TypeError) as exc:
                 self.store.finish_proposal(claimed.id, "partial_failed", f"validation: {exc}")
-                return ActionResult(
-                    False,
-                    "partial_failed",
-                    f"提案参数校验失败（未改动手表与日历）：{exc}",
-                )
+                fail_msg = f"提案参数校验失败（未改动手表与日历）：{exc}"
+                self._record_outcome(user_id, claimed.id, "partial_failed", "card", fail_msg)
+                return ActionResult(False, "partial_failed", fail_msg)
 
             watch_published = False
             try:
@@ -196,7 +218,9 @@ class ActionExecutor:
                     watch_published = True
             except Exception as exc:
                 self.store.finish_proposal(claimed.id, "partial_failed", f"watch: {exc}")
-                return ActionResult(False, "partial_failed", f"手表课表发布失败：{exc}")
+                fail_msg = f"手表课表发布失败：{exc}"
+                self._record_outcome(user_id, claimed.id, "partial_failed", "card", fail_msg)
+                return ActionResult(False, "partial_failed", fail_msg)
 
             try:
                 if cal_changes:
@@ -211,11 +235,14 @@ class ActionExecutor:
                     if watch_published
                     else f"手机日历同步失败：{exc}"
                 )
+                self._record_outcome(user_id, claimed.id, "partial_failed", "card", fail_msg)
                 return ActionResult(False, "partial_failed", fail_msg)
 
             self.store.finish_proposal(claimed.id, "approved")
             self.invalidate_schedule_cache(user_id)
-            return ActionResult(True, "approved", "✅ 已同步手表与手机日历。")
+            ok_msg = "✅ 已同步手表与手机日历。"
+            self._record_outcome(user_id, claimed.id, "approved", "card", ok_msg)
+            return ActionResult(True, "approved", ok_msg)
 
     async def dismiss_proposal(self, proposal_id: str, actor_staff_id: str) -> ActionResult:
         user_id, err = self._authorize(proposal_id, actor_staff_id)
@@ -228,11 +255,17 @@ class ActionExecutor:
             if claimed is None:
                 return ActionResult(False, "stale", "该提案已处理、已过期或已被替代。")
             self.store.finish_proposal(claimed.id, "dismissed")
-            return ActionResult(True, "dismissed", "已保留复盘记录，未改动当前课表。")
+            msg = "已保留复盘记录，未改动当前课表。"
+            self._record_outcome(user_id, claimed.id, "dismissed", "card", msg)
+            return ActionResult(True, "dismissed", msg)
 
     def mark_latest_approved_from_chat(self, user_id: str) -> str | None:
-        track = self.store.approve_latest_pending_from_chat(user_id)
+        res = self.store.approve_latest_pending_from_chat_record(user_id)
         self.invalidate_schedule_cache(user_id)
+        if res is None:
+            return None
+        prop_id, track = res
+        self._record_outcome(user_id, prop_id, "approved", "chat", "已通过对话确认同步")
         return track
 
     def render_schedule_markdown(self, user_id: str) -> str:

@@ -13,9 +13,10 @@ import dingtalk_stream
 import httpx
 
 from app.actions import ActionExecutor, cleanup_expired_uploads, read_athlete_frontmatter
-from app.backends import CLIBackend, should_rotate_session
+from app.backends import CLIBackend, resolve_backend_model, should_rotate_session
 from app.config import GlobalSettings, UserProfile
 from app.state import StateStore
+from app.traces import TraceRecorder, TurnTraceCollector
 
 logger = logging.getLogger(__name__)
 
@@ -306,6 +307,7 @@ class DingTalkStreamTerminal:
         actions: ActionExecutor,
         api_client: DingTalkAPIProtocol,
         user_locks: dict[str, asyncio.Lock] | None = None,
+        trace_recorder: TraceRecorder | None = None,
     ) -> None:
         self.root_dir = root_dir
         self.settings = settings
@@ -317,6 +319,7 @@ class DingTalkStreamTerminal:
         self.user_locks = (
             user_locks if user_locks is not None else {uid: asyncio.Lock() for uid in users}
         )
+        self.trace_recorder = trace_recorder
         self._staff_to_user = {profile.terminal.staff_id: uid for uid, profile in users.items()}
         self._seen_events: OrderedDict[str, float] = OrderedDict()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -613,8 +616,10 @@ class DingTalkStreamTerminal:
             new_session_id = session_id
             published_in_chat = False
             turn_errored = False
+            turn_error_text: str | None = None
             finalized = False
             last_stream_push = 0.0
+            collector = TurnTraceCollector()
 
             try:
                 async for ev in self.backend.stream_turn(
@@ -625,6 +630,7 @@ class DingTalkStreamTerminal:
                     mode="interactive",
                     attachments=attachments or None,
                 ):
+                    collector.observe(ev)
                     if ev.kind == "session_id" and ev.session_id:
                         new_session_id = ev.session_id
                     elif ev.kind == "tool_result" and ev.tool_ok and ev.tool_name:
@@ -654,6 +660,7 @@ class DingTalkStreamTerminal:
                         finalized = True
                     elif ev.kind == "error":
                         turn_errored = True
+                        turn_error_text = ev.text or "backend error"
                         err_md = f"⚠️ 导师处理遇到异常：{ev.text}"
                         await self._safe_push_reply(
                             staff_id,
@@ -666,6 +673,7 @@ class DingTalkStreamTerminal:
                         finalized = True
             except Exception as exc:
                 turn_errored = True
+                turn_error_text = str(exc)
                 logger.exception("[%s] Unexpected error during interactive turn", profile.user_id)
                 err_md = f"⚠️ 导师服务暂时异常：{exc}"
                 await self._safe_push_reply(
@@ -686,6 +694,21 @@ class DingTalkStreamTerminal:
                     "🏋️ BodyPilot 训练导师",
                     fallback_text,
                     is_finalize=True,
+                )
+
+            if self.trace_recorder is not None:
+                self.trace_recorder.record_turn(
+                    profile,
+                    trigger="chat",
+                    mode="interactive",
+                    tier="smart",
+                    backend=self.settings.cli_backend,
+                    model=resolve_backend_model(self.settings, "smart"),
+                    prompt=prompt,
+                    collector=collector,
+                    session_id=new_session_id,
+                    attachments=attachments or None,
+                    error=turn_error_text,
                 )
 
             if new_session_id and not turn_errored:

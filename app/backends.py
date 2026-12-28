@@ -157,21 +157,21 @@ def _extract_tool_label(tool_name: str, tool_info: dict[str, Any] | None) -> str
     return str(tool_info.get("name") or tool_name)
 
 
+def resolve_backend_model(settings: GlobalSettings, tier: Literal["fast", "smart"]) -> str:
+    if settings.cli_backend == "agy":
+        return settings.agy_fast_model if tier == "fast" else settings.agy_smart_model
+    if settings.cli_backend == "gemini":
+        return settings.gemini_fast_model if tier == "fast" else settings.gemini_smart_model
+    return ""
+
+
 class SubprocessCLIBackend:
     def __init__(self, settings: GlobalSettings, timeout_sec: float = 300.0) -> None:
         self.settings = settings
         self.timeout_sec = timeout_sec
 
     def _model_for(self, tier: Literal["fast", "smart"]) -> str:
-        if self.settings.cli_backend == "agy":
-            return self.settings.agy_fast_model if tier == "fast" else self.settings.agy_smart_model
-        if self.settings.cli_backend == "gemini":
-            return (
-                self.settings.gemini_fast_model
-                if tier == "fast"
-                else self.settings.gemini_smart_model
-            )
-        return ""
+        return resolve_backend_model(self.settings, tier)
 
     def build_command(
         self,
